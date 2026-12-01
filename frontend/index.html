@@ -1,13 +1,43 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>frontend</title>
-  </head>
-  <body>
-    <div id="app"></div>
-    <script type="module" src="/src/main.ts"></script>
-  </body>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SmartDialer - Dashboard</title>
+</head>
+<body>
+  <div id="app">
+    <!-- LEFT SIDEBAR - Blue -->
+    <div class="sidebar">
+      <div class="logo">◎ SmartDialer</div>
+      <small>MENU</small>
+      <a href="#" class="active">📊 Dashboard</a>
+  
+      <a href="#">👥 Contacts</a>
+      <a href="#">🕒 Call History</a>
+      <a href="#">🔽 Leads</a>
+      <a href="#">📊 Analytics</a>
+      <a href="#">✨ AI Insights</a>
+      <a href="#">👥 Teams</a>
+      <small style="margin-top:20px">ACCOUNT</small>
+      <a href="#">⚙️ Settings</a>
+      <a href="#">❓ Help & Support</a>
+    </div>
+<button id="addCustomerBtn">+ Add New Customer</button>
+    <!-- RIGHT SIDE -->
+    <div style="flex:1; min-width:0">
+      <!-- TOP HEADER -->
+      <div class="topbar">
+        <input placeholder="Search contacts, calls, notes..." />
+        <span>🔔 ⚙️ &nbsp; <b>AK Alex Kumar</b> <small>Sales Manager</small></span>
+      </div>
+
+      <!-- YAHAN DASHBOARD AAYEGA -->
+      <div id="content"></div>
+    </div>
+  </div>
+
+  <!-- YE LINE </body> KE JUST UPAR -->
+  <script type="module" src="/src/main.ts"></script>
+</body>
 </html>

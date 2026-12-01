@@ -3,8 +3,10 @@ const express = require("express");
 const cors = require("cors");
 require("dotenv").config();
 
-const connectDB = require("./config/db");
-
+const authRoutes = require("./routes/authRoutes");
+const verifyAdmin = require("./middleware/authMiddleware");
+const leadRoutes = require("./routes/leadRoutes");
+const customerRoutes = require("./routes/customerRoutes");
 const app = express();
 
 // Middleware
@@ -19,20 +21,35 @@ app.get("/", (req, res) => {
   });
 });
 
-// Start Server after Database Connection
-const startServer = async () => {
-  try {
-    await connectDB();
+// Authentication Routes (includes /api/auth/workspace/* via authRoutes internals)
+app.use("/api/auth", authRoutes);
+// Voice routes — only mount once
+app.use("/api/voice", require("./routes/voiceRoutes"));
+app.use("/api/browser-voice", require("./routes/browserVoiceRoutes"));
+app.use("/api/leads", leadRoutes);
+app.use("/api/customers", customerRoutes);
+app.use("/api/calls", require("./routes/callRoutes"));
+app.use("/api/contacts", require("./routes/contactRoutes"));
+app.use("/api/projects", require("./routes/projectRoutes"));
+app.use("/api/tasks", require("./routes/taskRoutes"));
+// Admin Profile API
+app.get("/api/admin/profile", verifyAdmin, (req, res) => {
+  res.status(200).json({
+    success: true,
+    message: "Admin authenticated successfully",
+    user: req.user,
+  });
+});
 
-    const PORT = process.env.PORT || 5000;
+// Start Server
+const PORT = Number(process.env.PORT || 5000);
+const server = app.listen(PORT);
 
-    app.listen(PORT, () => {
-      console.log(`DIALOR Server running on port ${PORT}`);
-    });
-  } catch (error) {
-    console.error("Server Startup Failed:", error.message);
-    process.exit(1);
-  }
-};
+server.once("listening", () => {
+  console.log(`DIALOR Server running on port ${PORT} (PID ${process.pid})`);
+});
 
-startServer();
+server.once("error", (error) => {
+  console.error(`DIALOR startup failed: ${error.code || "ERROR"} - ${error.message}`);
+  process.exitCode = 1;
+});
