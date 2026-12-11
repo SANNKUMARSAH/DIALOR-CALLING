@@ -11,22 +11,18 @@ import { renderAiVoiceDialer } from './aiVoiceDialer';
 export { clearWorkspaceSession };
 export { loginWorkspace, restoreWorkspace } from './api';
 
-// Admin assignments wali file alag rahegi — yaha sirf employee shell hai
-export function renderWorkAssignments() {
-  const root = document.getElementById('content');
-  if (root) root.innerHTML = '<p>Assignments alag file me hai — admin panel se kholein.</p>';
-}
+export { renderWorkAssignments } from './assignments';
 
-export function renderEmployeeWorkspace(root: HTMLElement, profile: Profile, logout: () => void): void {
+export function renderEmployeeWorkspace(root: HTMLElement, profile: Profile, logout: () => void, adminRoutes: string[]): void {
   root.innerHTML = `
   <div class="employee-workspace">
     <aside class="ws-sidebar">
       <div class="ws-logo"><div class="ws-logo-icon">D</div><div>DIALOR<br/>CALLING</div></div>
       <nav class="ws-nav">
         <button type="button" class="ws-nav-item active" data-ws-nav="mywork">🏠 &nbsp; My Work</button>
-        <button type="button" class="ws-nav-item" data-ws-nav="dialer">🎙️ &nbsp; AI Voice Dialer</button>
         <button type="button" class="ws-nav-item" data-ws-nav="leads">👥 &nbsp; My Leads</button>
         <button type="button" class="ws-nav-item" data-ws-nav="tasks">☑️ &nbsp; My Tasks</button>
+        <button type="button" class="ws-nav-item" data-ws-nav="dialer">🎙️ &nbsp; AI Voice Dialer</button>
         <button type="button" class="ws-nav-item" data-ws-nav="followups">📅 &nbsp; Follow-ups</button>
         <button type="button" class="ws-nav-item" data-ws-nav="calls">📞 &nbsp; Call History</button>
       </nav>
@@ -47,12 +43,14 @@ export function renderEmployeeWorkspace(root: HTMLElement, profile: Profile, log
     </main>
   </div>`;
 
+  const workspace = root.querySelector<HTMLElement>('.employee-workspace')!;
   const work = root.querySelector<HTMLElement>('#employee-work')!;
   const titleEl = root.querySelector<HTMLElement>('#ws-title')!;
   const followCard = root.querySelector<HTMLElement>('#ws-followups-card')!;
   const panel = root.querySelector<HTMLElement>('[data-live-dialer]')!;
+  let activeTab = '';
   const rightCol = root.querySelector<HTMLElement>('.ws-main-right')!;
-  let dialerMounted = false;
+  let dialerLeads = '';
 
   async function refreshRight() {
     try {
@@ -63,63 +61,100 @@ export function renderEmployeeWorkspace(root: HTMLElement, profile: Profile, log
         <div class="ws-follow-row"><span class="ws-follow-icon">📅</span>
         <div style="flex:1;"><b>${escape(l.name)}</b><br/><span class="ws-muted">${escape(l.notes || 'Follow up')}</span></div>
         <div><span class="ws-date-pill">${escape(l.follow_up_date)}</span></div></div>`).join('') || '<p>No scheduled follow-ups.</p>');
-      if (!dialerMounted) { dialerMounted = true; mountLiveDialer(panel, getToken(), leads); }
-      else {
-        const sel = panel.querySelector<HTMLSelectElement>('select[name="leadId"]');
-        if (sel) { const keep = sel.value; sel.innerHTML = leads.map(l => `<option value="${escape(l.id)}">${escape(l.name)}</option>`).join(''); if (leads.some(l => l.id === keep)) sel.value = keep; sel.dispatchEvent(new Event('change', { bubbles: true })); }
+      const snapshot = JSON.stringify(leads.map(({ id, name, phone }) => [id, name, phone]));
+      if (snapshot !== dialerLeads && !panel.hasAttribute('data-call-active')) {
+        dialerLeads = snapshot;
+        mountLiveDialer(panel, getToken(), leads);
       }
-    } catch { /* right side fail hone pe left tab nahi rukega */ }
+    } catch (error) { followCard.textContent = error instanceof Error ? error.message : 'Could not load follow-ups.'; }
   }
 
-  async function showTab(tab: string) {
+  const restrictedRoutes = new Set(adminRoutes.map(route => route.toLowerCase()));
+  const routeSegment = (value: string) => value.replace(/^#!?/, '').split(/[/?#]/).filter(Boolean);
+  function guardAdminRoute(): boolean {
+    if (!workspace.isConnected) return false;
+    let locationParts: string[];
+    try {
+      locationParts = [...routeSegment(decodeURIComponent(location.pathname)), ...routeSegment(decodeURIComponent(location.hash))]
+        .map(segment => segment.toLowerCase());
+    } catch { return false; }
+    if (!locationParts.some(segment => segment === 'admin' || restrictedRoutes.has(segment))) return false;
+    activeTab = '';
+    rightCol.hidden = true;
+    titleEl.textContent = 'Access denied';
+    workspace.querySelectorAll('[data-ws-nav]').forEach(button => button.classList.remove('active'));
+    work.innerHTML = '<p role="alert">This page is available to administrators only.</p>';
+    return true;
+  }
+  const checkLocation = () => { if (guardAdminRoute()) return; if (!activeTab) void showTab('mywork'); };
+  window.addEventListener('hashchange', checkLocation);
+  window.addEventListener('popstate', checkLocation);
+
+  async function showTab(tab: string, saved = false, leadId = '') {
     const titles: Record<string, string> = { mywork: 'My Work', dialer: 'AI Voice Dialer', leads: 'My Leads', tasks: 'My Tasks', followups: 'Follow-ups', calls: 'Call History' };
     titleEl.textContent = titles[tab] || 'My Work';
     root.querySelectorAll('[data-ws-nav]').forEach(b => b.classList.toggle('active', (b as HTMLElement).dataset.wsNav === tab));
-    // Dialer tab pe right wala chhota dialer chhupao — warna 2 dialer dikhenge
-    if (rightCol) rightCol.style.display = tab === 'dialer' ? 'none' : '';
-    // Har baar box khaali karke sirf us tab ki file chalao — purana module kabhi neeche nahi aayega
-    work.innerHTML = '';
-    if (tab === 'mywork') await renderMyWork(work);
-    if (tab === 'dialer') await renderAiVoiceDialer(work);
-    if (tab === 'leads') await renderMyLeads(work, () => { void showTab('leads'); void refreshRight(); });
-    if (tab === 'tasks') await renderMyTasks(work, () => void showTab('tasks'));
-    if (tab === 'followups') await renderFollowups(work);
-    if (tab === 'calls') await renderCallHistory(work, () => void showTab('calls'));
+    activeTab = tab;
+    rightCol.hidden = tab !== 'mywork';
+    const panel = document.createElement('div');
+    work.replaceChildren(panel);
+    const reload = () => {
+      if (activeTab === tab && panel.isConnected) void showTab(tab, true);
+    };
+    if (tab === 'mywork') { await renderMyWork(panel); void refreshRight(); }
+    if (tab === 'dialer') await renderAiVoiceDialer(panel, leadId);
+    if (tab === 'leads') await renderMyLeads(panel, reload);
+    if (tab === 'tasks') await renderMyTasks(panel, reload);
+    if (tab === 'followups') await renderFollowups(panel);
+    if (tab === 'calls') await renderCallHistory(panel, reload);
+    const status = panel.querySelector<HTMLElement>('[data-work-status]');
+    if (saved && status && !status.textContent) status.textContent = 'Saved.';
+    if (activeTab !== tab || !panel.isConnected) return;
     document.querySelector('.ws-main')?.scrollTo({ top: 0 });
     window.scrollTo({ top: 0 });
   }
 
-  root.addEventListener('click', (e: MouseEvent) => {
-    e.stopPropagation();
+  workspace.addEventListener('click', (e: MouseEvent) => {
     const target = e.target as HTMLElement;
     const navBtn = target.closest('[data-ws-nav]') as HTMLElement | null;
-    if (navBtn) { e.preventDefault(); void showTab(navBtn.dataset.wsNav || 'mywork'); return; }
+    if (navBtn) {
+      e.preventDefault();
+      if (!activeTab) history.replaceState(null, '', '/');
+      void showTab(navBtn.dataset.wsNav || 'mywork');
+      return;
+    }
     if ((target.closest('button') as HTMLElement | null)?.id === 'workspace-logout') { logout(); return; }
+    const open = target.closest('[data-open-leads], [data-open-task]');
+    if (open) { void showTab(open.hasAttribute('data-open-task') ? 'tasks' : 'leads'); return; }
     const callBtn = target.closest('[data-call-lead]') as HTMLElement | null;
     if (callBtn) {
       e.preventDefault();
-      // Leads table ka 📞 daba to seedha AI Voice Dialer tab khol de
-      const leadId = callBtn.dataset.callLead || '';
-      void showTab('dialer').then(() => {
-        // AI Voice Dialer ke full select me lead set karo (not the small right-side dialer)
-        const dialerSel = work.querySelector<HTMLSelectElement>('[data-dialer-lead]');
-        if (dialerSel && leadId) {
-          dialerSel.value = leadId;
-          dialerSel.dispatchEvent(new Event('change', { bubbles: true }));
-        }
-      });
+      void showTab('dialer', false, callBtn.dataset.callLead);
     }
-  }, true);
-  root.addEventListener('submit', e => e.stopPropagation(), true);
-  root.addEventListener('change', e => e.stopPropagation(), true);
+  });
 
-  void showTab('mywork');
-  void refreshRight();
+  const incomingEnded = () => {
+    if (!workspace.isConnected) { root.removeEventListener('dialor:incoming-ended', incomingEnded); return; }
+    if (activeTab === 'calls') void showTab('calls');
+  };
+  root.addEventListener('dialor:incoming-ended', incomingEnded);
+
+  checkLocation();
 }
 
 export function renderAdminLiveDialer(): void {
   const content = document.getElementById('content');
   if (!content) return;
   content.innerHTML = '<section class="employee-card" data-live-dialer></section>';
-  mountLiveDialer(content.querySelector<HTMLElement>('[data-live-dialer]')!, getToken());
+  const dialer = content.querySelector<HTMLElement>('[data-live-dialer]')!;
+  void request<Lead[]>('/dialer/leads').then(leads => {
+    if (!dialer.isConnected) return;
+    mountLiveDialer(dialer, getToken(), leads);
+    const selected = content.dataset.dialLead;
+    const field = dialer.querySelector<HTMLSelectElement>('select[name="leadId"]');
+    if (field && selected && leads.some(lead => lead.id === selected)) {
+      field.value = selected;
+      field.dispatchEvent(new Event('change'));
+    }
+  }).catch(error => { dialer.textContent = error.message; });
 }
