@@ -481,6 +481,7 @@ async function saveLead(form: HTMLFormElement): Promise<void> {
       source: lead.source,
       status: lead.status,
       priority: lead.priority,
+      assigned_to: lead.assignedTo,
       follow_up_date: lead.followUpDate,
       notes: lead.notes
     });
@@ -489,7 +490,7 @@ async function saveLead(form: HTMLFormElement): Promise<void> {
 
     if (form.isConnected) {
       showLeadList();
-      alert('Lead updated.');
+      alert('Saved.');
     }
 
     return;
@@ -511,6 +512,7 @@ if (!form.isConnected) return;
     source: lead.source,
     status: lead.status,
     priority: lead.priority,
+    assigned_to: lead.assignedTo,
     follow_up_date: lead.followUpDate,
     notes: lead.notes
   }, token);
@@ -526,7 +528,7 @@ if (!form.isConnected) return;
   });
 
   if (form.isConnected) {
-    alert('Lead saved to Supabase.');
+    alert('Saved.');
     showLeadList();
   }
 }
@@ -569,7 +571,7 @@ function parseCSV(text: string): string[][] {
   return rows;
 }
 
-function importLeadRows(rows: string[][]): void {
+async function importLeadRows(rows: string[][]): Promise<void> {
   if (rows.length < 2) {
     alert('File is empty or has no lead records.');
     return;
@@ -603,20 +605,27 @@ function importLeadRows(rows: string[][]): void {
       continue;
     }
 
-    addItem<Lead>(LEADS_KEY, {
-      id: generateId(),
-      name,
-      phone,
-      email,
-      company: field('company'),
-      source: sources.find(value => value.toLowerCase() === field('source').toLowerCase()) ?? 'Manual',
-      status: statuses.find(value => value.toLowerCase() === field('status').toLowerCase()) ?? 'New',
-      priority: priorities.find(value => value.toLowerCase() === field('priority').toLowerCase()) ?? 'Medium',
-      assignedTo: field('assignedto') || field('assigned_to'),
-      followUpDate: field('followupdate') || field('follow_up_date'),
-      notes: field('notes'),
-      createdAt: new Date().toISOString()
-    });
+    const company = field('company');
+    const source = sources.find(value => value.toLowerCase() === field('source').toLowerCase()) ?? 'Manual';
+    const status = statuses.find(value => value.toLowerCase() === field('status').toLowerCase()) ?? 'New';
+    const priority = priorities.find(value => value.toLowerCase() === field('priority').toLowerCase()) ?? 'Medium';
+    const followUpDate = field('followupdate') || field('follow_up_date');
+    const notes = field('notes');
+    if (!adminToken) throw new Error('Session expired. Sign in again.');
+    try {
+      const result = await postApi('/leads', {
+        name, phone, email, company, source, status, priority, follow_up_date: followUpDate, assigned_to: field('assignedto') || field('assigned_to'), notes
+      }, adminToken);
+      if (!result.data?.id) throw new Error('Supabase did not return a lead ID.');
+      addItem<Lead>(LEADS_KEY, {
+        id: result.data.id, name, phone, email, company, source, status, priority, followUpDate, notes,
+        assignedTo: field('assignedto') || field('assigned_to'),
+        createdAt: result.data.created_at || new Date().toISOString()
+      });
+    } catch (error) {
+      renderList();
+      throw new Error(`${imported} leads saved before the import stopped. ${error instanceof Error ? error.message : 'Import failed.'}`);
+    }
 
     phones.add(phone);
     emails.add(email);
@@ -631,7 +640,7 @@ async function importFile(file: File): Promise<void> {
   const extension = file.name.split('.').pop()?.toLowerCase();
 
   if (extension === 'csv') {
-    importLeadRows(parseCSV(await file.text()));
+    await importLeadRows(parseCSV(await file.text()));
     return;
   }
 
@@ -652,7 +661,7 @@ async function importFile(file: File): Promise<void> {
     raw: false
   });
 
-  importLeadRows(rows.map(row => row.map(value => String(value ?? '').trim())));
+  await importLeadRows(rows.map(row => row.map(value => String(value ?? '').trim())));
 }
 
 const convertingLeadIds = new Set<string>();
@@ -745,6 +754,7 @@ interface SupabaseLeadRow {
   follow_up_date?: string | null;
   notes?: string | null;
   created_at?: string | null;
+  assigned_user_id?: string | null;
 }
 
 async function loadSavedLeads(content: HTMLElement): Promise<void> {
@@ -770,28 +780,23 @@ async function loadSavedLeads(content: HTMLElement): Promise<void> {
     if (adminToken !== token) return;
 
     const localLeads = getLeads();
-    const localIds = new Set(localLeads.map(lead => lead.id));
-
-    const newLeads = result.data
-      .filter(row => !localIds.has(row.id))
-      .map((row): Lead => ({
-        id: row.id,
-        name: row.name,
-        phone: row.phone,
-        email: row.email ?? '',
-        company: row.company ?? '',
-        source: sources.find(value => value === row.source) ?? 'Manual',
-        status: statuses.find(value => value === row.status) ?? 'New',
-        priority: priorities.find(value => value === row.priority) ?? 'Medium',
-        assignedTo: '',
-        followUpDate: row.follow_up_date ?? '',
-        notes: row.notes ?? '',
-        createdAt: row.created_at ?? ''
-      }));
-
-    if (newLeads.length) {
-      setData<Lead>(LEADS_KEY, [...localLeads, ...newLeads]);
-    }
+    const previous = new Map(localLeads.map(lead => [lead.id, lead]));
+    const syncedLeads: Lead[] = result.data.map(row => ({
+      id: row.id,
+      name: row.name,
+      phone: row.phone,
+      email: row.email ?? '',
+      company: row.company ?? '',
+      source: sources.find(value => value === row.source) ?? 'Manual',
+      status: statuses.find(value => value === row.status) ?? 'New',
+      priority: priorities.find(value => value === row.priority) ?? 'Medium',
+      assignedTo: row.assigned_user_id === undefined ? previous.get(row.id)?.assignedTo || '' : row.assigned_user_id || '',
+      followUpDate: row.follow_up_date ?? '',
+      notes: row.notes ?? '',
+      createdAt: row.created_at ?? ''
+    }));
+    const unsynced = localLeads.filter(lead => !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(lead.id));
+    setData<Lead>(LEADS_KEY, [...syncedLeads, ...unsynced]);
 
     if (content.contains(table)) renderList();
   } catch (error) {
@@ -879,7 +884,7 @@ openLeadForm(content);
         openLeadForm(content, lead);
         break;
       case 'call':
-        alert(`Calling ${lead.name}: ${lead.phone} (Demo mode only)`);
+        content.dispatchEvent(new CustomEvent('dialor:dial-lead', { detail: lead.id, bubbles: true }));
         break;
       case 'convert':
 convertLeadToCustomer(lead);

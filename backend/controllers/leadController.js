@@ -56,22 +56,38 @@ function readLead(body, isUpdate = false) {
   return { lead };
 }
 
+async function resolveAssignment(body, lead) {
+  if (!Object.hasOwn(body, "assigned_to")) return;
+  const value = typeof body.assigned_to === "string" ? body.assigned_to.trim() : "";
+  if (body.assigned_to !== null && typeof body.assigned_to !== "string") {
+    return "Enter an employee name or ID.";
+  }
+  if (!value) { lead.assigned_user_id = null; return; }
+
+  const query = supabase.from("users").select("id").eq("role", "employee");
+  const { data, error } = await query.eq(UUID_PATTERN.test(value) ? "id" : "full_name", value).limit(2);
+  if (error) throw error;
+  if (data.length !== 1) return "Employee not found or name is ambiguous. Enter the employee ID.";
+  lead.assigned_user_id = data[0].id;
+}
+
 async function listLeads(req, res) {
   try {
-    const { data, error } = await supabase
-      .from("leads")
-      .select("*")
-      .order("created_at", { ascending: false })
-      .limit(50);
-
-    if (error) throw error;
-
-    return res.json({ success: true, data });
+    const leads = [];
+    const pageSize = 500;
+    for (let offset = 0; ; offset += pageSize) {
+      const { data, error } = await supabase.from("leads").select("*")
+        .order("created_at", { ascending: false }).order("id").range(offset, offset + pageSize - 1);
+      if (error) throw error;
+      leads.push(...data);
+      if (data.length < pageSize) break;
+    }
+    return res.json({ success: true, data: leads });
   } catch (error) {
     console.error("Failed to load leads:", error.message);
     return res.status(500).json({
       success: false,
-      message: "Failed to load leads.",
+      message: error.message || "Failed to load leads.",
     });
   }
 }
@@ -84,6 +100,9 @@ async function createLead(req, res) {
   }
 
   try {
+    const assignmentError = await resolveAssignment(req.body ?? {}, lead);
+    if (assignmentError) return res.status(400).json({ success: false, message: assignmentError });
+
     const { data, error } = await supabase
       .from("leads")
       .insert(lead)
@@ -97,7 +116,7 @@ async function createLead(req, res) {
     console.error("Failed to create lead:", error.message);
     return res.status(500).json({
       success: false,
-      message: "Failed to create lead.",
+      message: error.message || "Failed to create lead.",
     });
   }
 }
@@ -116,6 +135,9 @@ async function updateLead(req, res) {
   }
 
   try {
+    const assignmentError = await resolveAssignment(req.body ?? {}, lead);
+    if (assignmentError) return res.status(400).json({ success: false, message: assignmentError });
+
     const { data, error } = await supabase
       .from("leads")
       .update({ ...lead, updated_at: new Date().toISOString() })
@@ -134,7 +156,7 @@ async function updateLead(req, res) {
     console.error("Failed to update lead:", error.message);
     return res.status(500).json({
       success: false,
-      message: "Could not update the lead.",
+      message: error.message || "Could not update the lead.",
     });
   }
 }
@@ -167,7 +189,7 @@ async function removeLead(req, res) {
       success: false,
       message: error.code === "23503"
         ? "This lead is linked to other records and cannot be deleted."
-        : "Could not delete the lead.",
+        : error.message || "Could not delete the lead.",
     });
   }
 }
